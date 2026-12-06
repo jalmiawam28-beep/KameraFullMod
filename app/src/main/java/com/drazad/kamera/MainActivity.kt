@@ -80,6 +80,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var zoomText: TextView
     private lateinit var flashBtn: TextView
     private lateinit var timerBtn: TextView
+    private lateinit var stabilBtn: TextView
     private lateinit var modePhoto: TextView
     private lateinit var modeVideo: TextView
     private lateinit var expoBar: SeekBar
@@ -101,6 +102,7 @@ class MainActivity : ComponentActivity() {
     private var ratio169 = false
     private var filterIdx = 0
     private var extIdx = 0
+    private var stabil = true
     private var busy = false
 
     private val filterNames = listOf("Normal", "Hitam Putih", "Sepia", "Hangat", "Dingin", "Vivid", "Retro", "Kontras", "iPhone", "Canon")
@@ -228,6 +230,15 @@ class MainActivity : ComponentActivity() {
         refreshExtChips()
         extScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(extRow) }
 
+        stabilBtn = chip("🎥 Stabil ON") {
+            if (recording == null) {
+                stabil = !stabil
+                it.text = if (stabil) "🎥 Stabil ON" else "🎥 Stabil OFF"
+                bind()
+            }
+        }
+        stabilBtn.visibility = View.GONE
+
         val filterRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(8), 0, dp(8), 0) }
         filterNames.forEachIndexed { i, n ->
             val c = chip(n) { filterIdx = i; refreshFilterChips(); applyPreviewFilter() }
@@ -257,7 +268,9 @@ class MainActivity : ComponentActivity() {
             setPadding(0, dp(10), 0, dp(24))
             setBackgroundColor(0x66000000)
             addView(zoomText); addView(expoLabel); addView(expoBar)
-            addView(extScroll); addView(filterScroll); addView(modeRow); addView(shutterRow)
+            addView(extScroll)
+            addView(stabilBtn, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(6) })
+            addView(filterScroll); addView(modeRow); addView(shutterRow)
         }
         root.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         setContentView(root)
@@ -306,6 +319,7 @@ class MainActivity : ComponentActivity() {
         if (recording != null || busy || v == videoMode) return
         videoMode = v
         extScroll.visibility = if (v) View.GONE else View.VISIBLE
+        stabilBtn.visibility = if (v) View.VISIBLE else View.GONE
         refreshModeLabels(); applyRatio(); updateShutter(); bind()
     }
 
@@ -355,6 +369,10 @@ class MainActivity : ComponentActivity() {
         })
     }
 
+    private fun newRecorder(): Recorder = Recorder.Builder()
+        .setQualitySelector(QualitySelector.from(Quality.FHD, FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)))
+        .build()
+
     private fun bind() {
         val p = provider ?: return
         p.unbindAll()
@@ -373,12 +391,17 @@ class MainActivity : ComponentActivity() {
         }
         try {
             if (videoMode) {
-                val rec = Recorder.Builder()
-                    .setQualitySelector(QualitySelector.from(Quality.FHD, FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)))
-                    .build()
-                val vc = VideoCapture.withOutput(rec)
+                var vc = VideoCapture.Builder(newRecorder()).setVideoStabilizationEnabled(stabil).build()
+                try {
+                    camera = p.bindToLifecycle(this, sel, preview, vc)
+                } catch (e: Exception) {
+                    p.unbindAll()
+                    vc = VideoCapture.withOutput(newRecorder())
+                    camera = p.bindToLifecycle(this, sel, preview, vc)
+                    if (stabil) toast("Stabilizer tidak didukung HP ini")
+                }
+                if (stabil && !vc.isVideoStabilizationEnabled) toast("Stabilizer tidak didukung HP ini")
                 videoCapture = vc; imageCapture = null
-                camera = p.bindToLifecycle(this, sel, preview, vc)
             } else {
                 val ic = ImageCapture.Builder().setTargetAspectRatio(ar)
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY).setFlashMode(flashMode()).build()
