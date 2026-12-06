@@ -30,6 +30,7 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -40,6 +41,8 @@ import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
+import androidx.camera.extensions.ExtensionMode
+import androidx.camera.extensions.ExtensionsManager
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.MediaStoreOutputOptions
@@ -79,10 +82,14 @@ class MainActivity : ComponentActivity() {
     private lateinit var timerBtn: TextView
     private lateinit var modePhoto: TextView
     private lateinit var modeVideo: TextView
+    private lateinit var expoBar: SeekBar
+    private lateinit var extScroll: HorizontalScrollView
     private val filterChips = mutableListOf<TextView>()
+    private val extChips = mutableListOf<TextView>()
 
     private var camera: androidx.camera.core.Camera? = null
     private var provider: ProcessCameraProvider? = null
+    private var extMgr: ExtensionsManager? = null
     private var imageCapture: ImageCapture? = null
     private var videoCapture: VideoCapture<Recorder>? = null
     private var recording: Recording? = null
@@ -93,9 +100,15 @@ class MainActivity : ComponentActivity() {
     private var videoMode = false
     private var ratio169 = false
     private var filterIdx = 0
+    private var extIdx = 0
     private var busy = false
 
-    private val filterNames = listOf("Normal", "Hitam Putih", "Sepia", "Hangat", "Dingin", "Vivid", "Retro", "Kontras")
+    private val filterNames = listOf("Normal", "Hitam Putih", "Sepia", "Hangat", "Dingin", "Vivid", "Retro", "Kontras", "iPhone", "Canon")
+    private val extNames = listOf("Biasa", "Auto", "HDR", "Malam", "Bokeh", "Wajah")
+    private val extModes = listOf(
+        ExtensionMode.NONE, ExtensionMode.AUTO, ExtensionMode.HDR,
+        ExtensionMode.NIGHT, ExtensionMode.BOKEH, ExtensionMode.FACE_RETOUCH
+    )
 
     private fun filterMatrix(i: Int): ColorMatrix? = when (i) {
         1 -> ColorMatrix().apply { setSaturation(0f) }
@@ -108,6 +121,14 @@ class MainActivity : ComponentActivity() {
             postConcat(ColorMatrix(floatArrayOf(1.1f, 0f, 0f, 0f, 10f, 0f, 1f, 0f, 0f, 5f, 0f, 0f, .85f, 0f, 0f, 0f, 0f, 0f, 1f, 0f)))
         }
         7 -> ColorMatrix(floatArrayOf(1.3f, 0f, 0f, 0f, -38f, 0f, 1.3f, 0f, 0f, -38f, 0f, 0f, 1.3f, 0f, -38f, 0f, 0f, 0f, 1f, 0f))
+        8 -> ColorMatrix().apply {
+            setSaturation(1.12f)
+            postConcat(ColorMatrix(floatArrayOf(1.10f, 0f, 0f, 0f, -4f, 0f, 1.08f, 0f, 0f, -4f, 0f, 0f, 1.04f, 0f, -4f, 0f, 0f, 0f, 1f, 0f)))
+        }
+        9 -> ColorMatrix().apply {
+            setSaturation(1.18f)
+            postConcat(ColorMatrix(floatArrayOf(1.12f, 0f, 0f, 0f, -12f, 0f, 1.06f, 0f, 0f, -12f, 0f, 0f, 1.0f, 0f, -12f, 0f, 0f, 0f, 1f, 0f)))
+        }
         else -> null
     }
 
@@ -194,6 +215,19 @@ class MainActivity : ComponentActivity() {
 
         // bagian bawah
         zoomText = TextView(this).apply { setTextColor(Color.WHITE); textSize = 13f; text = "1.0x"; gravity = Gravity.CENTER }
+
+        expoBar = SeekBar(this).apply { visibility = View.GONE; setPadding(dp(24), dp(4), dp(24), dp(4)) }
+        val expoLabel = TextView(this).apply { text = "☀ Kecerahan"; setTextColor(Color.WHITE); textSize = 12f; gravity = Gravity.CENTER }
+
+        val extRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(8), 0, dp(8), dp(6)) }
+        extNames.forEachIndexed { i, n ->
+            val c = chip(n) { extIdx = i; refreshExtChips(); if (!videoMode) bind() }
+            extChips.add(c)
+            extRow.addView(c, LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(4), 0, dp(4), 0) })
+        }
+        refreshExtChips()
+        extScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(extRow) }
+
         val filterRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(8), 0, dp(8), 0) }
         filterNames.forEachIndexed { i, n ->
             val c = chip(n) { filterIdx = i; refreshFilterChips(); applyPreviewFilter() }
@@ -222,7 +256,8 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(10), 0, dp(24))
             setBackgroundColor(0x66000000)
-            addView(zoomText); addView(filterScroll); addView(modeRow); addView(shutterRow)
+            addView(zoomText); addView(expoLabel); addView(expoBar)
+            addView(extScroll); addView(filterScroll); addView(modeRow); addView(shutterRow)
         }
         root.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         setContentView(root)
@@ -239,6 +274,14 @@ class MainActivity : ComponentActivity() {
             val on = i == filterIdx
             c.setTextColor(if (on) Color.BLACK else Color.WHITE)
             c.background = pill(if (on) 0xFFFFC107.toInt() else 0x66000000)
+        }
+    }
+
+    private fun refreshExtChips() {
+        extChips.forEachIndexed { i, c ->
+            val on = i == extIdx
+            c.setTextColor(if (on) Color.BLACK else Color.WHITE)
+            c.background = pill(if (on) 0xFF4CAF50.toInt() else 0x66000000)
         }
     }
 
@@ -262,6 +305,7 @@ class MainActivity : ComponentActivity() {
     private fun setMode(v: Boolean) {
         if (recording != null || busy || v == videoMode) return
         videoMode = v
+        extScroll.visibility = if (v) View.GONE else View.VISIBLE
         refreshModeLabels(); applyRatio(); updateShutter(); bind()
     }
 
@@ -281,7 +325,34 @@ class MainActivity : ComponentActivity() {
 
     private fun startCamera() {
         val f = ProcessCameraProvider.getInstance(this)
-        f.addListener({ provider = f.get(); bind() }, ContextCompat.getMainExecutor(this))
+        val ex = ContextCompat.getMainExecutor(this)
+        f.addListener({
+            val p = f.get()
+            provider = p
+            val ef = ExtensionsManager.getInstanceAsync(this, p)
+            ef.addListener({
+                try { extMgr = ef.get() } catch (e: Exception) { extMgr = null }
+                bind()
+            }, ex)
+        }, ex)
+    }
+
+    private fun setupExposure() {
+        val cam = camera ?: return
+        val st = cam.cameraInfo.exposureState
+        if (!st.isExposureCompensationSupported) { expoBar.visibility = View.GONE; return }
+        expoBar.visibility = View.VISIBLE
+        val r = st.exposureCompensationRange
+        expoBar.setOnSeekBarChangeListener(null)
+        expoBar.max = r.upper - r.lower
+        expoBar.progress = st.exposureCompensationIndex - r.lower
+        expoBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar?, p: Int, u: Boolean) {
+                if (u) cam.cameraControl.setExposureCompensationIndex(p + r.lower)
+            }
+            override fun onStartTrackingTouch(s: SeekBar?) {}
+            override fun onStopTrackingTouch(s: SeekBar?) {}
+        })
     }
 
     private fun bind() {
@@ -289,7 +360,17 @@ class MainActivity : ComponentActivity() {
         p.unbindAll()
         val ar = if (ratio169 || videoMode) AspectRatio.RATIO_16_9 else AspectRatio.RATIO_4_3
         val preview = Preview.Builder().setTargetAspectRatio(ar).build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
-        val sel = CameraSelector.Builder().requireLensFacing(lens).build()
+        val base = CameraSelector.Builder().requireLensFacing(lens).build()
+        var sel = base
+        if (!videoMode && extIdx > 0) {
+            val em = extMgr
+            if (em != null && em.isExtensionAvailable(base, extModes[extIdx])) {
+                sel = em.getExtensionEnabledCameraSelector(base, extModes[extIdx])
+            } else {
+                toast(extNames[extIdx] + " tidak didukung HP ini")
+                extIdx = 0; refreshExtChips()
+            }
+        }
         try {
             if (videoMode) {
                 val rec = Recorder.Builder()
@@ -306,6 +387,7 @@ class MainActivity : ComponentActivity() {
             }
             camera?.cameraInfo?.zoomState?.observe(this) { zoomText.text = String.format(Locale.US, "%.1fx", it.zoomRatio) }
             camera?.cameraControl?.enableTorch(videoMode && flash == 1)
+            setupExposure()
             applyPreviewFilter()
         } catch (e: Exception) {
             toast("Gagal membuka kamera: " + e.message)
